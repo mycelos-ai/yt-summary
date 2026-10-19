@@ -182,3 +182,104 @@ def parse_image_query(raw: str) -> str | None:
     if not isinstance(value, str) or not value.strip():
         return None
     return value.strip()
+
+
+# --- Broken-output detection and deterministic repair ---------------------
+#
+# Models sometimes degenerate mid-envelope: the summary string fills up
+# with runs like `*****]****`, the string closes early (`",*"},`), and a
+# second, duplicated image_query / highlights object follows. The whole
+# blob is then invalid JSON, and `parse_summary_payload` hands back the
+# raw text. These helpers let the caller detect that and salvage the
+# summary instead of storing the raw blob.
+
+# Six or more consecutive JSON/markdown punctuation characters. Normal
+# markdown tops out at `***` (rule / bold-italic) or `**[`; anything
+# longer of this mix is degenerate model output.
+_DEGENERATE_RUN = re.compile(r"[*\[\]{},]{6,}")
+
+# Envelope keys leaking into what should be plain markdown.
+_ENVELOPE_KEY = re.compile(r'"(?:summary|image_query|highlights)"\s*:\s*["\[]')
+
+_SUMMARY_KEY = re.compile(r'"summary"\s*:\s*"')
+_HIGHLIGHTS_KEY = re.compile(r'"highlights"\s*:\s*(?=\[)')
+
+# Characters left dangling after cutting a degenerate tail.
+_TAIL_JUNK = " \t\r\n,\"'{}[]*"
+
+
+def looks_broken(summary: str) -> bool:
+    """True when a summary is not clean markdown: it still carries the
+    JSON envelope, or it contains degenerate punctuation runs."""
+    if not summary:
+        return False
+    if _ENVELOPE_KEY.search(summary):
+        return True
+    return _DEGENERATE_RUN.search(summary) is not None
+
+
+def _scan_json_string(raw: str, start: int) -> str:
+    """Return the JSON string literal body starting at `start` (just past
+    the opening quote), up to the closing quote or the end of `raw`."""
+    escape = False
+    for i in range(start, len(raw)):
+        ch = raw[i]
+        if escape:
+            escape = False
+        elif ch == "\\":
+            escape = True
+        elif ch == '"':
+            return raw[start:i]
+    return raw[start:]
+
+
+def _decode_json_string(body: str) -> str:
+    # A truncated body may end inside an escape sequence; drop it.
+    body = re.sub(r"\\(u[0-9a-fA-F]{0,3})?$", "", body)
+    try:
+        return _loads_lenient(f'"{body}"')
+    except json.JSONDecodeError:
+        # Last resort: undo only the common escapes.
+        return (
+            body.replace('\\"', '"').replace("\\n", "\n")
+            .replace("\\t", "\t").replace("\\\\", "\\")
+        )
+
+
+def _trim_degenerate_tail(text: str) -> str:
+    m = _DEGENERATE_RUN.search(text)
+    if m is None:
+        return text.strip()
+    # Only strip dangling punctuation after a cut, so a summary that
+    # legitimately ends in `**bold**` stays intact.
+    return text[:m.start()].rstrip(_TAIL_JUNK)
+
+
+def _first_valid_highlights(raw: str) -> list[dict] | None:
+    decoder = json.JSONDecoder()
+    for m in _HIGHLIGHTS_KEY.finditer(raw):
+        try:
+            value, _ = decoder.raw_decode(raw, m.end())
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, list):
+            return [v for v in (_validate_highlight(e) for e in value) if v]
+    return None
+
+
+def repair_summary_payload(raw: str) -> tuple[str, list[dict] | None] | None:
+    """Salvage (summary, highlights) from a malformed envelope.
+
+    Takes the first "summary" string value (even if unterminated), cuts
+    it at the first degenerate run, and takes the first well-formed
+    highlights list. Returns None when nothing usable remains.
+    """
+    m = _SUMMARY_KEY.search(raw)
+    if m is None:
+        return None
+    summary = _trim_degenerate_tail(
+        _decode_json_string(_scan_json_string(raw, m.end()))
+    )
+    if not summary or looks_broken(summary):
+        return None
+    return summary, _first_valid_highlights(raw)

@@ -4,7 +4,12 @@ from typing import Any
 
 import litellm
 
-from app.services.highlight_parser import HIGHLIGHTS_SCHEMA_HINT, parse_summary_payload
+from app.services.highlight_parser import (
+    HIGHLIGHTS_SCHEMA_HINT,
+    looks_broken,
+    parse_summary_payload,
+    repair_summary_payload,
+)
 from app.services.model_info import get_context_window
 from app.services.providers import with_litellm_proxy_credentials
 from app.services.transcript_format import format_timestamp
@@ -783,4 +788,62 @@ async def summarize_with_highlights(
         progress=progress,
         on_partial=on_partial,
     )
-    return parse_summary_payload(raw)
+    return await _parse_or_repair(
+        raw, model=model, api_key=api_key, base_url=base_url,
+        progress=progress or _noop,
+    )
+
+
+class SummaryOutputError(RuntimeError):
+    """The LLM output stayed malformed after repair and one fix call.
+
+    The message never carries summary content — it ends up in the job's
+    error column and the logs."""
+
+
+_FIX_JSON_PROMPT = (
+    "The text below was meant to be a single JSON object of the form "
+    '{"summary": "<markdown>", "highlights": [...]}, but it is malformed: '
+    "it may be truncated, contain runs of stray punctuation such as "
+    "`*****]****`, or repeat keys. Return ONLY the corrected JSON object. "
+    "Copy the summary markdown verbatim, drop the stray punctuation and "
+    "any duplicated objects, and keep the first valid highlights list "
+    "(use [] if there is none). Do not add new content.\n\n"
+)
+
+
+async def _parse_or_repair(
+    raw: str,
+    *,
+    model: str,
+    api_key: str,
+    base_url: str | None,
+    progress: ProgressCb,
+) -> tuple[str, list[dict] | None]:
+    """Parse the envelope; repair it deterministically, then with one
+    LLM fix call. Raises SummaryOutputError instead of returning garbage."""
+    summary, highlights = parse_summary_payload(raw)
+    if not looks_broken(summary):
+        return summary, highlights
+
+    repaired = repair_summary_payload(raw)
+    if repaired is not None:
+        await progress("summary output malformed — repaired deterministically")
+        return repaired
+
+    await progress("summary output malformed — asking the model to fix it")
+    fixed_raw = await _completion(
+        model=model,
+        messages=[{"role": "user", "content": _FIX_JSON_PROMPT + raw}],
+        api_key=api_key,
+        base_url=base_url,
+    )
+    summary, highlights = parse_summary_payload(fixed_raw)
+    if summary.strip() and not looks_broken(summary):
+        return summary, highlights
+    repaired = repair_summary_payload(fixed_raw)
+    if repaired is not None:
+        return repaired
+    raise SummaryOutputError(
+        "summary output malformed after repair and one fix call"
+    )
