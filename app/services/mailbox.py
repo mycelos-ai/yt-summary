@@ -120,6 +120,8 @@ _FOOTER_MARKERS: tuple[str, ...] = (
     "© ",
     "all rights reserved",
 )
+# Footer markers count only below this share of the body text.
+_FOOTER_MIN_POS = 0.25
 
 # Zero-width / soft-hyphen / BOM characters used as invisible pre-header
 # padding by Mailchimp et al. Strip them so they don't bloat the body.
@@ -219,11 +221,17 @@ def _cut_footer(text: str) -> str:
     Footer boilerplate (unsubscribe links, legal lines, "view in
     browser") is reliably *below* the content, so cutting at the
     earliest marker keeps the substance and drops the noise.
+
+    Hits in the top `_FOOTER_MIN_POS` share of the text are ignored: a
+    "remain a subscriber or we unsubscribe you" notice or a "view in
+    browser" line at the top is not the footer, and a cut there would
+    throw away the whole issue.
     """
     lowered = text.lower()
+    floor = int(len(text) * _FOOTER_MIN_POS)
     cut = len(text)
     for marker in _FOOTER_MARKERS:
-        idx = lowered.find(marker)
+        idx = lowered.find(marker, floor)
         if idx != -1:
             cut = min(cut, idx)
     return text[:cut].rstrip()

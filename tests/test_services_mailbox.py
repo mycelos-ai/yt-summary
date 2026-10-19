@@ -50,6 +50,26 @@ def test_clean_body_keeps_content_drops_cruft():
     assert "received this email" not in body
 
 
+_STORIES = "".join(
+    f"<p>Story {i}: a lab released a new model with better reasoning "
+    "benchmarks and lower cost per token.</p>"
+    for i in range(12)
+)
+
+
+def test_clean_body_footer_marker_near_top_does_not_truncate():
+    # A visible "unsubscribe" mention near the top must not cut the issue.
+    html = f"""<html><body>
+<p>Sponsor: an agent is useful when it can use your tools.</p>
+<p>Click here to remain a subscriber, otherwise we will unsubscribe you.</p>
+{_STORIES}
+<p>If this newsletter isn't for you, please unsubscribe.</p>
+</body></html>"""
+    body = clean_body(html=html, plain=None)
+    assert "Story 11" in body
+    assert "please unsubscribe" not in body
+
+
 def test_clean_body_falls_back_to_plain_text():
     body = clean_body(html=None, plain="Plain text body.\nSecond line.")
     assert "Plain text body." in body
