@@ -312,16 +312,18 @@ async def test_relink_updates_position_without_new_link(db: aiosqlite.Connection
     assert row[1] == 1          # still exactly one row
 
 
-async def test_videos_for_playlist_orders_by_position(db: aiosqlite.Connection):
+async def test_videos_for_playlist_orders_by_position_descending(
+    db: aiosqlite.Connection,
+):
     await _make_playlist(db)
     for vid in ("a", "b", "c"):
         await _make_video(db, vid)
-    # Link out of id-order, with explicit positions (1=top).
+    # Link out of id-order, with explicit positions (highest = newest = top).
     await playlists_repo.link_video(db, "p1", "a", position=3)
     await playlists_repo.link_video(db, "p1", "b", position=1)
     await playlists_repo.link_video(db, "p1", "c", position=2)
     rows = await playlists_repo.videos_for_playlist(db, "p1")
-    assert [v.id for v in rows] == ["b", "c", "a"]   # position order
+    assert [v.id for v in rows] == ["a", "c", "b"]   # reverse position order
 
 
 async def test_videos_for_playlist_null_position_sorts_last(db: aiosqlite.Connection):

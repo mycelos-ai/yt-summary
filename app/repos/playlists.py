@@ -182,12 +182,14 @@ async def linked_video_ids(
 async def videos_for_playlist(
     db: aiosqlite.Connection, playlist_id: str
 ) -> list[Video]:
+    # Reverse playlist order: YouTube appends new videos at the end, so the
+    # highest position is the newest entry and belongs at the top.
     cursor = await db.execute(
         """
         SELECT v.* FROM videos v
         JOIN playlist_videos pv ON v.id = pv.video_id
         WHERE pv.playlist_id = ? AND v.archived_at IS NULL
-        ORDER BY pv.position IS NULL, pv.position ASC,
+        ORDER BY pv.position IS NULL, pv.position DESC,
                  pv.added_at DESC, pv.video_id DESC
         """,
         (playlist_id,),

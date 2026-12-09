@@ -114,7 +114,7 @@ CREATE TABLE IF NOT EXISTS playlist_videos (
     added_at TEXT NOT NULL DEFAULT (datetime('now')),
     -- 1-based position in the source YouTube playlist (yt-dlp order),
     -- written on every sync. NULL on pre-feature links until the next
-    -- refresh backfills them. Drives the detail-page ordering.
+    -- refresh backfills them. Drives the detail-page ordering (DESC).
     position INTEGER,
     PRIMARY KEY (playlist_id, video_id)
 );
